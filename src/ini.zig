@@ -40,13 +40,24 @@ pub const Parser = struct {
     line_writer: std.Io.Writer.Allocating,
     reader: *std.Io.Reader,
     comment_characters: []const u8,
+    peeked: ?Record = null,
+    has_peeked: bool = false,
 
     pub fn deinit(self: *Self) void {
         self.line_writer.deinit();
         self.* = undefined;
     }
 
+    /// Returns the next record and advances past it, or null at end of stream.
     pub fn next(self: *Self) !?Record {
+        const result = try self.peek() orelse return null;
+        self.has_peeked = false;
+        return result;
+    }
+
+    /// Returns the next record without advancing. Repeated calls return the same record.
+    pub fn peek(self: *Self) !?Record {
+        if (self.has_peeked) return self.peeked;
         self.line_writer.clearRetainingCapacity();
         while (true) {
             _ = try self.reader.streamDelimiterLimit(&self.line_writer.writer, '\n', .limited(4096));
@@ -101,21 +112,22 @@ pub const Parser = struct {
                 continue;
             }
 
-            if (std.mem.startsWith(u8, line, "[") and std.mem.endsWith(u8, line, "]")) {
-                return Record{ .section = insertNulTerminator(line[1 .. line.len - 1]) };
-            }
-
-            if (std.mem.indexOfScalar(u8, line, '=')) |index| {
-                return Record{
+            const record: Record = if (std.mem.startsWith(u8, line, "[") and std.mem.endsWith(u8, line, "]"))
+                Record{ .section = insertNulTerminator(line[1 .. line.len - 1]) }
+            else if (std.mem.indexOfScalar(u8, line, '=')) |index|
+                Record{
                     .property = KeyValue{
                         // note: the key *might* replace the '=' in the slice with 0!
                         .key = insertNulTerminator(std.mem.trim(u8, line[0..index], whitespace)),
                         .value = insertNulTerminator(std.mem.trim(u8, line[index + 1 ..], whitespace)),
                     },
-                };
-            }
+                }
+            else
+                Record{ .enumeration = insertNulTerminator(line) };
 
-            return Record{ .enumeration = insertNulTerminator(line) };
+            self.peeked = record;
+            self.has_peeked = true;
+            return record;
         }
     }
 };
